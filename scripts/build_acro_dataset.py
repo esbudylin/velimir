@@ -1,40 +1,53 @@
+import argparse
 import csv
 import logging
 import os
 import re
 from collections import Counter
-from math import log10
+from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
 
 from velimir import cyrlat
-from velimir.acro import (
-    WordInfo,
-    detect_acro,
-    load_char_probabilities,
-    load_dictionary,
-    normalize_yo,
-)
-from velimir.nlp import morph_analyzer
 from velimir.domain_models import InputPoem
 from velimir.io import read_poem_xml
 from velimir.logger import LoggingSettings
+from velimir.nlp import morph_analyzer
 from velimir.parsers import parse_input_lines, remove_accent_marks
-from velimir.settings import (
-    ACRO_CHAR_PROBABILITIES_CACHE_PATH,
-    ACRO_DICTIONARY_CACHE_PATH,
-    ACRO_TABLE_PATH,
-    METADATA_TABLE,
-    InputDialect,
-)
+from velimir.settings import METADATA_TABLE, InputDialect
 from web.rnc_url import build_rnc_url
 
 WORD_RE = re.compile(r"[а-яё]+")
 
-OUTPUT_PERCENTILE = 98.0
+
+@dataclass(frozen=True)
+class WordInfo:
+    frequency: int = 0
+    is_name: bool = False
 
 
-def find_acros():
+def normalize_yo(word: str) -> str:
+    return word.replace("ё", "е").replace("Ё", "Е")
+
+
+def extract_first_char(line):
+    subbed = re.sub("[^а-яё]", "", line.text.lower())
+    return subbed[0] if subbed else ""
+
+
+def extract_first_letters(xml_str: str) -> str:
+    lines, _ = parse_input_lines(xml_str, allow_latin=True)
+
+    if len(lines) < 4:
+        return ""
+
+    if len(lines) > 30:
+        lines = lines[:30]
+
+    return "".join(map(extract_first_char, lines))
+
+
+def build_sequences():
     with open(METADATA_TABLE, "r", encoding="utf8") as csv_file:
         input_reader = csv.DictReader(csv_file, dialect=InputDialect)
 
@@ -44,25 +57,35 @@ def find_acros():
 
             poem = InputPoem.from_row(row)
             xml_str = read_poem_xml(poem.path)
-            lines, _ = parse_input_lines(xml_str, allow_latin=True)
+            sequence = extract_first_letters(xml_str)
 
-            if len(lines) < 4:
+            if not sequence:
                 continue
 
-            if len(lines) > 30:
-                lines = lines[:30]
+            yield poem, sequence
 
-            def extract_first_char(line):
-                subbed = re.sub("[^а-яё]", "", line.text.lower())
-                return subbed[0] if subbed else ""
 
-            first_letters = "".join(map(extract_first_char, lines))
+def save_sequences(sequences, path: str) -> None:
+    cache_directory = os.path.dirname(path)
+    if cache_directory:
+        os.makedirs(cache_directory, exist_ok=True)
 
-            if not first_letters:
-                continue
+    with open(path, "w", encoding="utf8", newline="") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["author", "path", "created", "sequence", "corpus_url"])
 
-            if acro := detect_acro(first_letters):
-                yield poem, acro
+        for poem, sequence in sequences:
+            writer.writerow(
+                [
+                    poem.author,
+                    poem.path,
+                    poem.created,
+                    sequence,
+                    build_rnc_url(poem.path),
+                ]
+            )
+
+    logging.info("Saved sequences to %s", path)
 
 
 def extract_xml_words(xml_str: str):
@@ -105,106 +128,37 @@ def build_corpus_first_letter_counts(corpus_forms: Counter[str]) -> Counter[str]
     return letter_counts
 
 
-def load_cached_dictionary(cache_path: str) -> dict[str, WordInfo] | None:
-    try:
-        with open(cache_path, "r", encoding="utf8", newline="") as cache_file:
-            reader = csv.reader(cache_file)
+def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
 
-            if next(reader, None) != ["form", "frequency", "is_name"]:
-                logging.warning("Invalid dictionary cache header %s", cache_path)
-                return None
+    with open(path, "w", encoding="utf8", newline="") as csv_file:
+        writer = csv.writer(csv_file)
+        writer.writerow(["form", "frequency", "is_name"])
 
-            forms = {}
+        for form, info in sorted(forms.items()):
+            if len(form) == 1:
+                continue
 
-            for row in reader:
-                if not row:
-                    continue
+            if len(set(form)) == 1 and form != "ее":
+                continue
 
-                form, frequency, is_name = row
-                forms[form] = WordInfo(int(frequency), is_name == "1")
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as error:
-        logging.warning("Could not read dictionary cache %s: %s", cache_path, error)
-        return None
+            writer.writerow([form, info.frequency, 1 if info.is_name else 0])
 
-    logging.info(
-        "Loaded dictionary with %d forms from cache %s", len(forms), cache_path
-    )
-
-    return forms
+    logging.info("Saved dictionary to %s", path)
 
 
-def save_cached_dictionary(cache_path: str, forms: dict[str, WordInfo]) -> None:
-    try:
-        cache_directory = os.path.dirname(cache_path)
-        if cache_directory:
-            os.makedirs(cache_directory, exist_ok=True)
+def save_char_probabilities(path: str, probabilities: dict[str, float]) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
 
-        with open(cache_path, "w", encoding="utf8", newline="") as cache_file:
-            writer = csv.writer(cache_file)
-            writer.writerow(["form", "frequency", "is_name"])
+    with open(path, "w", encoding="utf8") as cache_file:
+        for char, probability in sorted(probabilities.items()):
+            cache_file.write(f"{char}\t{probability!r}\n")
 
-            for form, info in sorted(forms.items()):
-                writer.writerow([form, info.frequency, 1 if info.is_name else 0])
-    except OSError as error:
-        logging.warning("Could not write dictionary cache %s: %s", cache_path, error)
-        return
-
-    logging.info("Saved dictionary cache to %s", cache_path)
-
-
-def load_cached_char_probabilities(cache_path: str) -> dict[str, float] | None:
-    try:
-        with open(cache_path, "r", encoding="utf8") as cache_file:
-            rows = [
-                line.rstrip("\n").split("\t") for line in cache_file if line.strip()
-            ]
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        logging.warning(
-            "Could not read char probabilities cache %s: %s", cache_path, error
-        )
-        return None
-
-    try:
-        probabilities = {char: float(value) for char, value in rows}
-    except ValueError:
-        logging.warning("Invalid char probabilities cache %s", cache_path)
-        return None
-
-    if not probabilities or abs(sum(probabilities.values()) - 1.0) > 1e-6:
-        logging.warning("Invalid char probabilities cache %s", cache_path)
-        return None
-
-    logging.info(
-        "Loaded %d char probabilities from cache %s",
-        len(probabilities),
-        cache_path,
-    )
-
-    return probabilities
-
-
-def save_cached_char_probabilities(
-    cache_path: str, probabilities: dict[str, float]
-) -> None:
-    try:
-        cache_directory = os.path.dirname(cache_path)
-        if cache_directory:
-            os.makedirs(cache_directory, exist_ok=True)
-
-        with open(cache_path, "w", encoding="utf8") as cache_file:
-            for char, probability in sorted(probabilities.items()):
-                cache_file.write(f"{char}\t{probability!r}\n")
-    except OSError as error:
-        logging.warning(
-            "Could not write char probabilities cache %s: %s", cache_path, error
-        )
-        return
-
-    logging.info("Saved char probabilities cache to %s", cache_path)
+    logging.info("Saved char probabilities to %s", path)
 
 
 def normalize_corpus_forms(
@@ -249,8 +203,8 @@ NAME_GRAMMEMES = {"Name", "Surn", "Patr"}
 def extract_name_forms() -> set[str]:
     candidates = {
         normalize_yo(word)
-        for word, tag, *_ in morph_analyzer.dictionary.iter_known_words()
-        if tag.grammemes & NAME_GRAMMEMES
+        for word, tag, normal_form, *_ in morph_analyzer.dictionary.iter_known_words()
+        if tag.grammemes & NAME_GRAMMEMES and len(normal_form) > 2
     }
 
     forms = {
@@ -313,19 +267,10 @@ def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
         len(forms),
     )
 
-    save_cached_dictionary(ACRO_DICTIONARY_CACHE_PATH, forms)
-
     return forms
 
 
 def build_char_probabilities(corpus_forms: Counter[str]) -> dict[str, float]:
-    cached_probabilities = load_cached_char_probabilities(
-        ACRO_CHAR_PROBABILITIES_CACHE_PATH
-    )
-
-    if cached_probabilities is not None:
-        return cached_probabilities
-
     letter_counts = build_corpus_first_letter_counts(corpus_forms)
     total = sum(letter_counts.values())
 
@@ -342,90 +287,35 @@ def build_char_probabilities(corpus_forms: Counter[str]) -> dict[str, float]:
         total,
     )
 
-    save_cached_char_probabilities(ACRO_CHAR_PROBABILITIES_CACHE_PATH, probabilities)
-
     return probabilities
 
 
 def build_acro_data() -> tuple[dict[str, WordInfo], dict[str, float]]:
-    cached_forms = load_cached_dictionary(ACRO_DICTIONARY_CACHE_PATH)
-    cached_probabilities = load_cached_char_probabilities(
-        ACRO_CHAR_PROBABILITIES_CACHE_PATH
-    )
-
-    if cached_forms is not None and cached_probabilities is not None:
-        return cached_forms, cached_probabilities
-
     corpus_forms = build_corpus_forms()
 
-    forms = cached_forms if cached_forms is not None else build_dictionary(corpus_forms)
-    probabilities = (
-        cached_probabilities
-        if cached_probabilities is not None
-        else build_char_probabilities(corpus_forms)
-    )
+    forms = build_dictionary(corpus_forms)
+    probabilities = build_char_probabilities(corpus_forms)
 
     return forms, probabilities
 
 
-def acro_combined_score(acro) -> float:
-    p_value = acro.statistics["p_value"]
-
-    return acro.score / log10(max(p_value, 1e-12))
-
-
-def write_output(acros):
-    scored = sorted(
-        ((acro_combined_score(acro), poem, acro) for poem, acro in acros),
-        key=lambda item: item[0],
-        reverse=True,
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Build the acrostic searcher datasets from the RNC corpus."
     )
+    parser.add_argument("--target", required=True, help="Target directory")
+    args = parser.parse_args()
 
-    if scored and OUTPUT_PERCENTILE > 0:
-        scores = sorted(score for score, _, _ in scored)
-        index = min(len(scores) - 1, int(len(scores) * OUTPUT_PERCENTILE / 100))
-        threshold = scores[index]
-        scored = [item for item in scored if item[0] >= threshold]
-
-    with open(ACRO_TABLE_PATH, "w", encoding="utf8", newline="") as csv_file:
-        writer = csv.writer(csv_file)
-        writer.writerow(
-            [
-                "author",
-                "path",
-                "created",
-                "sequence",
-                "forms",
-                "partial",
-                "p_value",
-                "score",
-                "combined_score",
-                "corpus_url",
-            ]
-        )
-
-        for combined_score, poem, match in scored:
-            writer.writerow(
-                [
-                    poem.author,
-                    poem.path,
-                    poem.created,
-                    match.sequence,
-                    " ".join(match.forms),
-                    match.partial,
-                    match.statistics["p_value"],
-                    match.score,
-                    combined_score,
-                    build_rnc_url(poem.path),
-                ]
-            )
-
-
-if __name__ == "__main__":
     LoggingSettings.setup()
 
     forms, probabilities = build_acro_data()
-    load_dictionary(forms)
-    load_char_probabilities(probabilities)
 
-    write_output(find_acros())
+    save_dictionary(os.path.join(args.target, "acro_dictionary.csv"), forms)
+    save_char_probabilities(
+        os.path.join(args.target, "acro_char_probabilities.txt"), probabilities
+    )
+    save_sequences(build_sequences(), os.path.join(args.target, "rnc_sequences.csv"))
+
+
+if __name__ == "__main__":
+    main()
