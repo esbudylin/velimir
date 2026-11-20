@@ -149,18 +149,6 @@ def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
     logging.info("Saved dictionary to %s", path)
 
 
-def save_char_probabilities(path: str, probabilities: dict[str, float]) -> None:
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-
-    with open(path, "w", encoding="utf8") as cache_file:
-        for char, probability in sorted(probabilities.items()):
-            cache_file.write(f"{char}\t{probability!r}\n")
-
-    logging.info("Saved char probabilities to %s", path)
-
-
 def normalize_corpus_forms(
     corpus_forms: Counter[str],
 ) -> tuple[Counter[str], set[str]]:
@@ -270,33 +258,12 @@ def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
     return forms
 
 
-def build_char_probabilities(corpus_forms: Counter[str]) -> dict[str, float]:
-    letter_counts = build_corpus_first_letter_counts(corpus_forms)
-    total = sum(letter_counts.values())
-
-    if not total:
-        raise ValueError("Corpus contains no words")
-
-    probabilities = {
-        letter: count / total for letter, count in sorted(letter_counts.items())
-    }
-
-    logging.info(
-        "Built char probabilities for %d first letters from %d corpus words",
-        len(probabilities),
-        total,
-    )
-
-    return probabilities
-
-
-def build_acro_data() -> tuple[dict[str, WordInfo], dict[str, float]]:
+def build_acro_data() -> dict[str, WordInfo]:
     corpus_forms = build_corpus_forms()
 
     forms = build_dictionary(corpus_forms)
-    probabilities = build_char_probabilities(corpus_forms)
 
-    return forms, probabilities
+    return forms
 
 
 def main() -> None:
@@ -308,12 +275,9 @@ def main() -> None:
 
     LoggingSettings.setup()
 
-    forms, probabilities = build_acro_data()
+    forms = build_acro_data()
 
     save_dictionary(os.path.join(args.target, "acro_dictionary.csv"), forms)
-    save_char_probabilities(
-        os.path.join(args.target, "acro_char_probabilities.txt"), probabilities
-    )
     save_sequences(build_sequences(), os.path.join(args.target, "rnc_sequences.csv"))
 
 

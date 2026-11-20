@@ -84,11 +84,11 @@ def extract_syllable_features(
     )
 
 
-def collect_line_text(line) -> tuple[str, str]:
+def collect_nodes_text(nodes) -> tuple[list[str], int]:
     parts = []
     rhyme_zone = -1
 
-    stack = [iter(line.next_siblings)]
+    stack = [iter(nodes)]
 
     while stack:
         try:
@@ -110,6 +110,15 @@ def collect_line_text(line) -> tuple[str, str]:
                 stack.append(iter(node.contents))
             else:
                 parts.append(node.get_text())
+
+    return parts, rhyme_zone
+
+
+def collect_line_text(line) -> tuple[str, str]:
+    if line.contents:
+        parts, rhyme_zone = collect_nodes_text(line.contents)
+    else:
+        parts, rhyme_zone = collect_nodes_text(line.next_siblings)
 
     full_line_text = "".join(parts).strip()
     rhyme_zone_text = "" if rhyme_zone == -1 else "".join(parts[rhyme_zone:]).strip()
