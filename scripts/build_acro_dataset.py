@@ -23,7 +23,6 @@ WORD_RE = re.compile(r"[а-яё]+")
 @dataclass(frozen=True)
 class WordInfo:
     frequency: int = 0
-    is_name: bool = False
 
 
 def normalize_yo(word: str) -> str:
@@ -135,7 +134,7 @@ def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
 
     with open(path, "w", encoding="utf8", newline="") as csv_file:
         writer = csv.writer(csv_file)
-        writer.writerow(["form", "frequency", "is_name"])
+        writer.writerow(["form", "frequency"])
 
         for form, info in sorted(forms.items()):
             if len(form) == 1:
@@ -144,7 +143,7 @@ def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
             if len(set(form)) == 1 and form != "ее":
                 continue
 
-            writer.writerow([form, info.frequency, 1 if info.is_name else 0])
+            writer.writerow([form, info.frequency])
 
     logging.info("Saved dictionary to %s", path)
 
@@ -185,32 +184,6 @@ def passes_threshold(form: str, count: int, known_normals: set[str]) -> bool:
     return False
 
 
-NAME_GRAMMEMES = {"Name", "Surn", "Patr"}
-
-
-def extract_name_forms() -> set[str]:
-    candidates = {
-        normalize_yo(word)
-        for word, tag, normal_form, *_ in morph_analyzer.dictionary.iter_known_words()
-        if tag.grammemes & NAME_GRAMMEMES and len(normal_form) > 2
-    }
-
-    forms = {
-        form
-        for form in candidates
-        if (parses := morph_analyzer.parse(form))
-        and parses[0].tag.grammemes & NAME_GRAMMEMES
-    }
-
-    logging.info(
-        "Extracted %d name forms from %d pymorphy candidates",
-        len(forms),
-        len(candidates),
-    )
-
-    return forms
-
-
 def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
     normalized_forms, known_normals = normalize_corpus_forms(corpus_forms)
 
@@ -235,23 +208,6 @@ def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
         "Corpus forms: %d, normalized: %d, after threshold validation: %d",
         len(corpus_forms),
         len(normalized_forms),
-        len(forms),
-    )
-
-    added_name_forms = 0
-
-    for form in extract_name_forms():
-        info = forms.get(form)
-
-        if info is None:
-            forms[form] = WordInfo(corpus_forms.get(form, 0), is_name=True)
-            added_name_forms += 1
-        elif not info.is_name:
-            forms[form] = WordInfo(info.frequency, is_name=True)
-
-    logging.info(
-        "Added %d name forms, total dictionary forms: %d",
-        added_name_forms,
         len(forms),
     )
 
