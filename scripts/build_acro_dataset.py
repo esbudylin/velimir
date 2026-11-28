@@ -4,7 +4,6 @@ import logging
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
 
@@ -18,11 +17,6 @@ from velimir.settings import METADATA_TABLE, InputDialect
 from web.rnc_url import build_rnc_url
 
 WORD_RE = re.compile(r"[а-яё]+")
-
-
-@dataclass(frozen=True)
-class WordInfo:
-    frequency: int = 0
 
 
 def normalize_yo(word: str) -> str:
@@ -44,6 +38,10 @@ def extract_first_letters(xml_str: str) -> str:
         lines = lines[:30]
 
     return "".join(map(extract_first_char, lines))
+
+
+def is_marked_as_acro(genre: str) -> bool:
+    return "акростих" in genre.lower()
 
 
 def build_sequences():
@@ -71,7 +69,16 @@ def save_sequences(sequences, path: str) -> None:
 
     with open(path, "w", encoding="utf8", newline="") as csv_file:
         writer = csv.writer(csv_file)
-        writer.writerow(["author", "path", "created", "sequence", "corpus_url"])
+        writer.writerow(
+            [
+                "author",
+                "path",
+                "created",
+                "sequence",
+                "corpus_url",
+                "rnc_marks_as_acro",
+            ]
+        )
 
         for poem, sequence in sequences:
             writer.writerow(
@@ -81,6 +88,7 @@ def save_sequences(sequences, path: str) -> None:
                     poem.created,
                     sequence,
                     build_rnc_url(poem.path),
+                    str(is_marked_as_acro(poem.genre_fi)).lower(),
                 ]
             )
 
@@ -127,7 +135,7 @@ def build_corpus_first_letter_counts(corpus_forms: Counter[str]) -> Counter[str]
     return letter_counts
 
 
-def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
+def save_dictionary(path: str, forms: dict[str, int]) -> None:
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
@@ -136,14 +144,14 @@ def save_dictionary(path: str, forms: dict[str, WordInfo]) -> None:
         writer = csv.writer(csv_file)
         writer.writerow(["form", "frequency"])
 
-        for form, info in sorted(forms.items()):
+        for form, frequency in sorted(forms.items()):
             if len(form) == 1:
                 continue
 
             if len(set(form)) == 1 and form != "ее":
                 continue
 
-            writer.writerow([form, info.frequency])
+            writer.writerow([form, frequency])
 
     logging.info("Saved dictionary to %s", path)
 
@@ -184,16 +192,16 @@ def passes_threshold(form: str, count: int, known_normals: set[str]) -> bool:
     return False
 
 
-def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
+def build_dictionary(corpus_forms: Counter[str]) -> dict[str, int]:
     normalized_forms, known_normals = normalize_corpus_forms(corpus_forms)
 
-    forms: dict[str, WordInfo] = {}
+    forms: dict[str, int] = {}
 
     for form, count in normalized_forms.items():
         if not passes_threshold(form, count, known_normals):
             continue
 
-        forms[form] = WordInfo(count)
+        forms[form] = count
 
         if form not in known_normals:
             continue
@@ -202,7 +210,7 @@ def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
             if parse.is_known and normalize_yo(parse.normal_form) == form:
                 for word in morph_analyzer.get_lexeme(parse):
                     lexeme_form = normalize_yo(word.word)
-                    forms.setdefault(lexeme_form, WordInfo(count))
+                    forms.setdefault(lexeme_form, count)
 
     logging.info(
         "Corpus forms: %d, normalized: %d, after threshold validation: %d",
@@ -214,7 +222,7 @@ def build_dictionary(corpus_forms: Counter[str]) -> dict[str, WordInfo]:
     return forms
 
 
-def build_acro_data() -> dict[str, WordInfo]:
+def build_acro_data() -> dict[str, int]:
     corpus_forms = build_corpus_forms()
 
     forms = build_dictionary(corpus_forms)

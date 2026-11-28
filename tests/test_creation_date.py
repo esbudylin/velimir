@@ -22,6 +22,7 @@ def poem(created, exact=""):
         rhyme="",
         extra="",
         path="",
+        genre_fi="",
     )
 
 

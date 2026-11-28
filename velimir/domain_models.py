@@ -64,6 +64,7 @@ class InputPoem:
     rhyme: str
     extra: str
     path: str
+    genre_fi: str
 
     @classmethod
     def from_row(cls, d):
