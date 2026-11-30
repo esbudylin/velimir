@@ -3,6 +3,7 @@ import csv
 import logging
 import os
 import re
+import sqlite3
 from collections import Counter
 
 from bs4 import BeautifulSoup
@@ -17,6 +18,29 @@ from velimir.settings import METADATA_TABLE, InputDialect
 from web.rnc_url import build_rnc_url
 
 WORD_RE = re.compile(r"[а-яё]+")
+
+DICTIONARY_FILENAME = "acro_dictionary.sqlite"
+
+SCHEMA = """
+CREATE TABLE lexeme (
+    id        INTEGER PRIMARY KEY,
+    lemma     TEXT    NOT NULL,
+    frequency INTEGER NOT NULL,
+    is_name   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE form (
+    form      TEXT    PRIMARY KEY,
+    lexeme_id INTEGER NOT NULL REFERENCES lexeme(id)
+) WITHOUT ROWID;
+
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+TOTAL_TOKENS = "total_tokens"
 
 
 def normalize_yo(word: str) -> str:
@@ -125,109 +149,174 @@ def build_corpus_forms() -> Counter[str]:
     return forms
 
 
-def build_corpus_first_letter_counts(corpus_forms: Counter[str]) -> Counter[str]:
-    letter_counts: Counter[str] = Counter()
+def candidate_lemmas(form: str) -> dict[str, float]:
+    """Map each known normal form to its best parse score."""
+    candidates: dict[str, float] = {}
 
-    for form, count in corpus_forms.items():
-        if form:
-            letter_counts[form[0]] += count
-
-    return letter_counts
-
-
-def save_dictionary(path: str, forms: dict[str, int]) -> None:
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-
-    with open(path, "w", encoding="utf8", newline="") as csv_file:
-        writer = csv.writer(csv_file)
-        writer.writerow(["form", "frequency"])
-
-        for form, frequency in sorted(forms.items()):
-            if len(form) == 1:
-                continue
-
-            if len(set(form)) == 1 and form != "ее":
-                continue
-
-            writer.writerow([form, frequency])
-
-    logging.info("Saved dictionary to %s", path)
-
-
-def normalize_corpus_forms(
-    corpus_forms: Counter[str],
-) -> tuple[Counter[str], set[str]]:
-    normalized_forms: Counter[str] = Counter()
-    known_normals: set[str] = set()
-
-    for form, count in corpus_forms.items():
-        parses = [parse for parse in morph_analyzer.parse(form) if parse.is_known]
-
-        if not parses:
-            normalized_forms[form] += count
+    for parse in morph_analyzer.parse(form):
+        if not parse.is_known:
             continue
 
-        for normal_form in {normalize_yo(parse.normal_form) for parse in parses}:
-            normalized_forms[normal_form] += count
-            known_normals.add(normal_form)
+        lemma = normalize_yo(parse.normal_form)
+        candidates[lemma] = max(candidates.get(lemma, 0.0), parse.score)
 
-    return normalized_forms, known_normals
+    return candidates
 
 
-def passes_threshold(form: str, count: int, known_normals: set[str]) -> bool:
-    if len(form) >= 5:
+def choose_lexemes(
+    corpus_forms: Counter[str],
+) -> tuple[Counter[str], set[str]]:
+    """Count the lexemes and return the ones the analyzer knows.
+
+    A homonym's whole count goes to the reading whose lexeme is more frequent,
+    so the frequencies sum up to the number of word occurrences.
+    """
+    candidates: dict[str, dict[str, float]] = {}
+    known_lemmas: set[str] = set()
+
+    for form in corpus_forms:
+        lemmas = candidate_lemmas(form)
+        candidates[form] = lemmas or {form: 0.0}
+        known_lemmas.update(lemmas)
+
+    provisional: Counter[str] = Counter()
+
+    for form, count in corpus_forms.items():
+        for lemma in candidates[form]:
+            provisional[lemma] += count
+
+    chosen: dict[str, str] = {}
+
+    for form, lemmas in candidates.items():
+        if len(lemmas) == 1:
+            chosen[form] = next(iter(lemmas))
+            continue
+
+        chosen[form] = max(
+            lemmas,
+            key=lambda lemma: (provisional[lemma], lemmas[lemma], lemma),
+        )
+
+    frequencies: Counter[str] = Counter()
+
+    for form, lemma in chosen.items():
+        frequencies[lemma] += corpus_forms[form]
+
+    return frequencies, known_lemmas
+
+
+def passes_threshold(lemma: str, frequency: int, known_lemmas: set[str]) -> bool:
+    if len(lemma) >= 5:
         return True
 
-    if len(form) == 4:
-        return count > 20
+    if len(lemma) == 4:
+        return frequency > 20
 
-    if len(form) == 3:
-        return count > 30
+    if len(lemma) == 3:
+        return frequency > 30
 
-    if len(form) == 2:
-        return count > 50 and form in known_normals
+    if len(lemma) == 2:
+        return frequency > 50 and lemma in known_lemmas
 
     return False
 
 
-def build_dictionary(corpus_forms: Counter[str]) -> dict[str, int]:
-    normalized_forms, known_normals = normalize_corpus_forms(corpus_forms)
+def is_form_allowed(form: str) -> bool:
+    if len(form) < 2:
+        return False
 
-    forms: dict[str, int] = {}
+    return len(set(form)) > 1 or form == "ее"
 
-    for form, count in normalized_forms.items():
-        if not passes_threshold(form, count, known_normals):
+
+def lexeme_forms(lemma: str) -> list[str]:
+    """Spell every form of the lemma, or the lemma itself if unknown.
+
+    Every reading contributes: the singular-only reading of «кит» has no
+    plural, the ordinary one does.
+    """
+    forms: list[str] = []
+    seen: set[str] = set()
+
+    for parse in morph_analyzer.parse(lemma):
+        if not parse.is_known or normalize_yo(parse.normal_form) != lemma:
             continue
 
-        forms[form] = count
+        for word in morph_analyzer.get_lexeme(parse):
+            form = normalize_yo(word.word)
 
-        if form not in known_normals:
-            continue
+            if form not in seen:
+                seen.add(form)
+                forms.append(form)
 
-        for parse in morph_analyzer.parse(form):
-            if parse.is_known and normalize_yo(parse.normal_form) == form:
-                for word in morph_analyzer.get_lexeme(parse):
-                    lexeme_form = normalize_yo(word.word)
-                    forms.setdefault(lexeme_form, count)
+    return forms or [lemma]
 
-    logging.info(
-        "Corpus forms: %d, normalized: %d, after threshold validation: %d",
-        len(corpus_forms),
-        len(normalized_forms),
-        len(forms),
+
+def build_dictionary(
+    corpus_forms: Counter[str], connection: sqlite3.Connection
+) -> None:
+    frequencies, known_lemmas = choose_lexemes(corpus_forms)
+
+    kept = sorted(
+        (
+            lemma
+            for lemma, frequency in frequencies.items()
+            if passes_threshold(lemma, frequency, known_lemmas)
+        ),
+        key=lambda lemma: (-frequencies[lemma], lemma),
     )
 
-    return forms
+    connection.executescript(SCHEMA)
+
+    with connection:
+        connection.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (TOTAL_TOKENS, str(sum(corpus_forms.values()))),
+        )
+
+        for lemma in kept:
+            cursor = connection.execute(
+                "INSERT INTO lexeme (lemma, frequency) VALUES (?, ?)",
+                (lemma, frequencies[lemma]),
+            )
+            lexeme_id = cursor.lastrowid
+
+            for form in lexeme_forms(lemma):
+                if not is_form_allowed(form):
+                    continue
+
+                connection.execute(
+                    "INSERT OR IGNORE INTO form (form, lexeme_id) VALUES (?, ?)",
+                    (form, lexeme_id),
+                )
+
+    logging.info(
+        "Corpus forms: %d, lexemes: %d, kept: %d, dictionary forms: %d",
+        len(corpus_forms),
+        len(frequencies),
+        len(kept),
+        connection.execute("SELECT COUNT(*) FROM form").fetchone()[0],
+    )
 
 
-def build_acro_data() -> dict[str, int]:
+def build_database(path: str) -> None:
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
     corpus_forms = build_corpus_forms()
 
-    forms = build_dictionary(corpus_forms)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=OFF")
+    connection.execute("PRAGMA synchronous=OFF")
 
-    return forms
+    try:
+        build_dictionary(corpus_forms, connection)
+        connection.execute("VACUUM")
+        connection.execute("ANALYZE")
+    finally:
+        connection.close()
+
+    logging.info("Saved dictionary to %s", path)
 
 
 def main() -> None:
@@ -239,9 +328,7 @@ def main() -> None:
 
     LoggingSettings.setup()
 
-    forms = build_acro_data()
-
-    save_dictionary(os.path.join(args.target, "acro_dictionary.csv"), forms)
+    build_database(os.path.join(args.target, DICTIONARY_FILENAME))
     save_sequences(build_sequences(), os.path.join(args.target, "rnc_sequences.csv"))
 
 
