@@ -10,7 +10,7 @@ from scipy.spatial.distance import squareform
 
 from ..onnx import MAX_SEQ_LEN, OnnxRhyme
 from .phonetics import PHONETIC_VOCAB, PhoneticRepr, to_phonetic_repr
-from .formula import (
+from .domain import (
     RhymeFormula,
     RhymeType,
     SpecialRhymeEntry,

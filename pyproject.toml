@@ -32,6 +32,7 @@ web = [
 
 [tool.uv]
 package = false
+default-groups = []
 conflicts = [
     [
         { extra = "cpu" },

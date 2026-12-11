@@ -1,9 +1,7 @@
 import logging
 from fractions import Fraction
 from itertools import count
-from typing import Iterable, Iterator
-
-from bs4 import BeautifulSoup, NavigableString, Tag
+from typing import TYPE_CHECKING, Iterable, Iterator
 
 from . import cyrlat
 from .accentuation import accent_probabilities
@@ -13,8 +11,10 @@ from .domain_models import (
     SyllableFeatures,
 )
 from .logger import delayed_logger
-from .meter.formula import LineFormula, parse_line_formula
 from .settings import STRESS_MARK_ORD
+
+if TYPE_CHECKING:
+    from .meter.formula import LineFormula
 
 
 def parse_input_lines(
@@ -22,7 +22,9 @@ def parse_input_lines(
     *,
     allow_latin: bool = False,
 ) -> tuple[list[InputLine], list[int]]:
-    soup = BeautifulSoup(xml, "xml")
+    import bs4
+
+    soup = bs4.BeautifulSoup(xml, "xml")
 
     line_count = count()
     lines = []
@@ -85,6 +87,8 @@ def extract_syllable_features(
 
 
 def collect_line_text(line) -> tuple[str, str]:
+    import bs4
+
     parts = []
     rhyme_zone = -1
 
@@ -97,12 +101,12 @@ def collect_line_text(line) -> tuple[str, str]:
             stack.pop()
             continue
 
-        if isinstance(node, Tag) and node.name == "line":
+        if isinstance(node, bs4.Tag) and node.name == "line":
             break
 
-        if isinstance(node, NavigableString):
+        if isinstance(node, bs4.NavigableString):
             parts.append(str(node))
-        elif isinstance(node, Tag):
+        elif isinstance(node, bs4.Tag):
             if node.name == "rhyme-zone":
                 rhyme_zone = len(parts)
 
@@ -172,6 +176,8 @@ def extract_lines(
 
 
 def parse_lines(lines: Iterable[InputLine]) -> Iterator[Line]:
+    from .meter.formula import parse_line_formula
+
     for line in lines:
         if line_formula := parse_line_formula(line.meter):
             try:
