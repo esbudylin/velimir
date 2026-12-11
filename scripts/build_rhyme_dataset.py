@@ -20,10 +20,10 @@ from velimir.parsers import (
     parse_input_lines,
     remove_accent_marks,
 )
+from velimir.rhyme.domain import SpecialRhymeEntry
 from velimir.rhyme.formula import (
     RhymeType,
     RhymeVisitor,
-    SpecialRhymeEntry,
     rhyme_grammar,
 )
 from velimir.settings import (
