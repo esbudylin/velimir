@@ -13,8 +13,14 @@ You will need [[https://github.com/astral-sh/uv][uv]] and ~git~ to install the d
 project. The base set of dependecies and the required Python version
 will be installed automatically on running any ~make~ target.
 
-However, for running ~train~ target you'll also need a set of
-development dependecies. If you intend to train the models on GPU run
+For running targets other than ~markup~ you'll need to install dev
+dependencies with
+#+begin_src sh
+  uv sync --group dev
+#+end_src
+
+For running ~train~ target you'll need to install PyTorch. If you
+intend to train the models on GPU run
 #+begin_src sh
   uv sync --group dev --extra cuda
 #+end_src
